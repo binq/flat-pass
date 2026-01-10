@@ -1,83 +1,216 @@
 require 'openssl'
 require 'yaml'
 
-class Password
-  attr_reader :password_length
-  attr_reader :word_length
-  attr_reader :separator
-  
-  def initialize(
-    password_length: 24,
-    word_length: 3..7,
-    separator: '-'
-  )
-    @password_length = password_length
-    @word_length = word_length
-    @separator = separator
-
-    (min, max) = %i(first last).map(&word_length.method(:public_send))
-
-    raise "invalid password length: #{password_length}" unless password_length > 0
-    raise "min word length can't be greater than max (#{min}, #{max})" unless min <= max
-    raise "separator can only be one character" unless separator.length == 1
-    raise "min has to be greater then 2" unless min > 2
-    raise YAML::load(<<-EOM) unless max < (password_length / 3.0).ceil
-    >
-      Max word length (#{max}) has to be less
-      than a third (#{(password_length / 3.0).ceil})
-      of the password length (#{password_length})
-    EOM
+module ValidationDSL
+  def self.included(base)
+    base.extend(ClassMethods)
   end
 
-  class_eval do
-    first_char = 'a'.ord
-    define_method :generate_chars do |l|
-      OpenSSL::Random.random_bytes(l).each_byte.map { |x| (first_char + (x % 26)).chr }.join
+  module ClassMethods
+    def fields
+      @fields ||= {}
     end
-  end
 
-  def generate_word(l, i) =
-    generate_chars(l).then do |f|
-      case
-      when i == 0 && l < 7
-        x = l - 1
-        t = "%0#{x}u" 
-        "#{f.slice(0, 1).capitalize}#{t % rand(10**x)}"
-      when i == 0
-        x = 2
-        t = "%0#{x}u" 
-        "#{f.slice(0, 1).capitalize}#{t % rand(10**x)}-#{f.slice(4, l)}"
-      else
-        f
+    def cross_validations
+      @cross_validations ||= []
+    end
+
+    def field(name, default, &block)
+      fields[name] = {
+        default: default,
+        validators: []
+      }
+
+      define_method(name) { @values[name] }
+
+      if block
+        @__current_field = name
+        instance_eval(&block)
+        @__current_field = nil
       end
     end
 
-  def decide_word_lengths = 
-    password_length.then do |l|
-      loop do
-        case
-        when l.zero?
-          return
-        when l > (2 * word_length.max + 2)
-          n = rand(word_length)
-          yield n
-          l -= n + 1
-        else
-          n1 = (l / 2.0).floor
-          yield n1
-          l -= n1 + 1
-          n2 = l
-          yield n2
-          l -= n2
+    def min_length(n, &block)
+      add_validator(:min_length, n, &block)
+    end
+
+    def ascending(&block)
+      add_validator(:ascending, nil, &block)
+    end
+
+    def single_char(&block)
+      add_validator(:single_char, nil, &block)
+    end
+
+    def add_validator(type, arg, &block)
+      field = @__current_field or
+        raise "validator used outside of field block"
+
+      fields[field][:validators] << {
+        type: type,
+        arg: arg,
+        message: block
+      }
+    end
+
+    def validate(*field_names, &block)
+      cross_validations << {
+        fields: field_names,
+        block: block
+      }
+    end
+  end
+
+  def initialize(**overrides)
+    @values = {}
+
+    self.class.fields.each do |name, spec|
+      @values[name] = overrides.fetch(name, spec[:default])
+    end
+
+    run_field_validations
+    run_cross_validations
+  end
+
+  def run_field_validations
+    self.class.fields.each do |name, spec|
+      value = @values[name]
+
+      spec[:validators].each do |v|
+        case v[:type]
+        when :min_length
+          ok =
+            case value
+            when Range then value.begin >= v[:arg]
+            else value >= v[:arg]
+            end
+          fail!(v, value) unless ok
+
+        when :ascending
+          fail!(v, value.begin, value.end) unless value.begin <= value.end
+
+        when :single_char
+          fail!(v) unless value.is_a?(String) && value.length == 1
         end
       end
     end
+  end
 
-  def generate_password =
+  def run_cross_validations
+    self.class.cross_validations.each do |v|
+      result = instance_exec(&v[:block])
+      raise ArgumentError, result if result.is_a?(String)
+    end
+  end
+
+  def fail!(validator, *args)
+    msg =
+      if validator[:message]
+        instance_exec(*args, &validator[:message])
+      else
+        "validation failed"
+      end
+
+    raise ArgumentError, msg
+  end
+end
+
+class Password 
+  field :password_length, 24 do
+    min_length 8 do |v| 
+      "minimum length not met for invalid password length: %<v>u" % {v}
+    end
+  end
+  
+  field :word_length, 3..7 do
+    ascending do |v|
+      first = v.first
+      last = v.last
+      "range must be ascending: (%<first>u, %<last>u)" % {first:, last:}
+    end
+    
+    min_count 2 do |v|
+      "range must have a width of at least 2 for word length, got: %<v>u" % {v}
+    end
+  end
+  
+  field :separator, '-' do
+    eq_length do |v|
+      l = v.length
+      "separator can only be one character not: %<v> with a length of %<l>" % {v:, l:}
+    end
+  end
+    
+  validate :password_length, :word_length do |password_length, word_length|
+    max = word_length.last
+    ceiling = (password_length / 3.0).ceil
+
+    break unless max < ceiling
+
+    template = <<~EOM
+    >-
+      Max word length (%<max>u) has to be less
+      than a third (%<ceiling>u)
+      of the password length (%<password_length>u).
+    EOM
+
+    template % {max:, ceiling:, password_length:} 
+  end
+
+  def generate_chars(l)
+    first_char = 'a'.ord
+    OpenSSL::Random
+      .random_bytes(l)
+      .each_byte
+      .map { |x| (first_char + (x % 26)).chr }
+      .join
+  end
+
+  def generate_word(l, i)
+    f = generate_chars(l)
+    
+    case
+    when i == 0 && l < 7
+      x = l - 1
+      t = "%0#{x}u" 
+      "#{f.slice(0, 1).capitalize}#{t % rand(10**x)}"
+    when i == 0
+      x = 2
+      t = "%0#{x}u" 
+      "#{f.slice(0, 1).capitalize}#{t % rand(10**x)}-#{f.slice(4, l)}"
+    else
+      f
+    end
+  end
+
+  def decide_word_lengths
+    l = password_length
+    
+    loop do
+      case
+      when l.zero?
+        return
+      when l > (2 * word_length.max + 2)
+        n = rand(word_length)
+        yield n
+        l -= n + 1
+      else
+        n1 = (l / 2.0).floor
+        yield n1
+        l -= n1 + 1
+        n2 = l
+        yield n2
+        l -= n2
+      end
+    end
+  end
+
+  def generate_password
     enum_for(:decide_word_lengths)
       .each_with_index
       .map(&method(:generate_word))
       .join(separator)
+  end
 
   alias_method :to_s, :generate_password
 end
