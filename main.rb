@@ -115,29 +115,31 @@ module ValidationDSL
   end
 end
 
-class Password 
-  field :password_length, 24 do
-    min_length 8 do |v| 
-      "minimum length not met for invalid password length: %<v>u" % {v}
-    end
+record Password i
+  field password_length, 24, Integral i => i
+  field word_length, 3 +=+ 7, Integral i => Range i
+
+  validate :password_length, min 8 do |v, p|
+      "minimum length (%<p>u) not met, got: %<v>u" % {p:, v:}
   end
-  
-  field :word_length, 3..7 do
-    ascending do |v|
-      first = v.first
-      last = v.last
-      "range must be ascending: (%<first>u, %<last>u)" % {first:, last:}
-    end
+
+  validate :word_length, ascending do |v|
+    first = v.first
+    last = v.last
+    "must be ascending, got: (%<first>u, %<last>u)" % {first:, last:}
+  end
     
-    min_count 2 do |v|
-      "range must have a width of at least 2 for word length, got: %<v>u" % {v}
+  validate :word_length, min 2 do |v, p|
+      first = v.first
+      "must have a lower bound of at least %<p>u, got: %<v>u" % {p:, first}
     end
   end
+
   
-  field :separator, '-' do
-    eq_length do |v|
-      l = v.length
-      "separator can only be one character not: %<v> with a length of %<l>" % {v:, l:}
+  type '-': Char
+  field separator
+    printable? do |_|
+      "isn't a printable character"
     end
   end
     
