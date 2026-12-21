@@ -1,11 +1,12 @@
-require 'openssl'
-require 'yaml'
+require 'securerandom'
 
 class Password
+  LETTERS = ('a'..'z').to_a.freeze
+
   attr_reader :password_length
   attr_reader :word_length
   attr_reader :separator
-  
+
   def initialize(
     password_length: 24,
     word_length: 3..7,
@@ -15,73 +16,85 @@ class Password
     @word_length = word_length
     @separator = separator
 
-    (min, max) = %i(first last).map(&word_length.method(:public_send))
+    validate!
 
-    raise "invalid password length: #{password_length}" unless password_length > 0
-    raise "min word length can't be greater than max (#{min}, #{max})" unless min <= max
-    raise "separator can only be one character" unless separator.length == 1
-    raise "min has to be greater then 2" unless min > 2
-    raise YAML::load(<<-EOM) unless max < (password_length / 3.0).ceil
-    >
-      Max word length (#{max}) has to be less
-      than a third (#{(password_length / 3.0).ceil})
-      of the password length (#{password_length})
-    EOM
+    @password = generate_password
   end
 
-  class_eval do
-    first_char = 'a'.ord
-    define_method :generate_chars do |l|
-      OpenSSL::Random.random_bytes(l).each_byte.map { |x| (first_char + (x % 26)).chr }.join
+  # The same object always returns the same password.
+  def to_s = @password
+
+  # Keeps the password out of logs, consoles and error messages.
+  def inspect = "#<#{self.class} [FILTERED]>"
+
+  private
+
+  def min = word_length.min
+  def max = word_length.max
+
+  def validate!
+    raise ArgumentError, "invalid password length: #{password_length}" unless password_length > 0
+    raise ArgumentError, "word length range is empty: #{word_length}" if min.nil?
+    raise ArgumentError, "separator can only be one character" unless separator.length == 1
+    raise ArgumentError, "min has to be greater than 2" unless min > 2
+
+    third = (password_length / 3.0).ceil
+    unless max < third
+      raise ArgumentError,
+        "Max word length (#{max}) has to be less than a third (#{third}) " \
+        "of the password length (#{password_length})"
+    end
+
+    unless fits?(password_length)
+      raise ArgumentError,
+        "can't fill #{password_length} characters with words of #{min} to #{max} letters"
     end
   end
-
-  def generate_word(l, i) =
-    generate_chars(l).then do |f|
-      case
-      when i == 0 && l < 7
-        x = l - 1
-        t = "%0#{x}u" 
-        "#{f.slice(0, 1).capitalize}#{t % rand(10**x)}"
-      when i == 0
-        x = 2
-        t = "%0#{x}u" 
-        "#{f.slice(0, 1).capitalize}#{t % rand(10**x)}-#{f.slice(4, l)}"
-      else
-        f
-      end
-    end
-
-  def decide_word_lengths = 
-    password_length.then do |l|
-      loop do
-        case
-        when l.zero?
-          return
-        when l > (2 * word_length.max + 2)
-          n = rand(word_length)
-          yield n
-          l -= n + 1
-        else
-          n1 = (l / 2.0).floor
-          yield n1
-          l -= n1 + 1
-          n2 = l
-          yield n2
-          l -= n2
-        end
-      end
-    end
 
   def generate_password =
-    enum_for(:decide_word_lengths)
+    word_lengths
       .each_with_index
-      .map(&method(:generate_word))
+      .map { |l, i| i.zero? ? first_word(l) : letters(l) }
       .join(separator)
 
-  alias_method :to_s, :generate_password
+  # A capital and some digits. From 7 characters up there is room for a
+  # separator and more letters too, for example "A12-xyz".
+  def first_word(l)
+    capital = letters(1).upcase
+    return capital + digits(l - 1) if l < 7
+
+    capital + digits(2) + separator + letters(l - 4)
+  end
+
+  def letters(n) = Array.new(n) { LETTERS[SecureRandom.random_number(26)] }.join
+
+  def digits(n) = Array.new(n) { SecureRandom.random_number(10) }.join
+
+  # Picks each length at random, but only from those that leave a remainder
+  # that can still be filled. That way no word falls outside word_length.
+  def word_lengths
+    remaining = password_length
+    lengths = []
+
+    loop do
+      options = word_length.select { |n| n == remaining || fits?(remaining - n - 1) }
+      lengths << options[SecureRandom.random_number(options.size)]
+      return lengths if lengths.last == remaining
+
+      remaining -= lengths.last + 1
+    end
+  end
+
+  # Can `length` characters be split into words joined by separators?
+  # k words need between k * min + (k - 1) and k * max + (k - 1) characters.
+  def fits?(length)
+    return false if length < min
+
+    words = ((length + 1) / (max + 1.0)).ceil
+    words * (min + 1) <= length + 1
+  end
 end
 
-(0...100).each do |i|
-  puts "%02u: %s" % [i, Password.new]
+if __FILE__ == $PROGRAM_NAME
+  100.times { |i| puts "%02u: %s" % [i, Password.new] }
 end
