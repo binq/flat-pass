@@ -1,19 +1,33 @@
-# Ruby on Replit
+# flat-pass
 
-This is a template to get you started with Ruby on Replit. It's ready to go so you can just hit run and start coding!
+Generates random passwords that are easy to read and type, such as
+`A12-xyzab-qwertyu-mnbvcx`.
 
-## Running the repl
+Each password starts with a capital letter and digits, followed by lowercase
+words. All randomness comes from Ruby's `SecureRandom`.
 
-Simply hit run! You can edit the run command from the `.replit` file.
+## Run
 
-## Installing packages
+```sh
+ruby main.rb
+```
 
-To add packages to your repl, we recommend using the Replit packager interface in the left sidebar or using `bundle install` in the shell. Check out the [Bundle docs here](https://bundler.io/guides/getting_started.html).
+This prints 100 passwords.
 
-**Warning: Avoid using `gem install` to add packages.**
+## Use it in code
 
-Beacuse Ruby repls use [Bundle](https://bundler.io/) under the hood to provide a consistent environment that tracks and installs the exact gems and versions needed, we recommend using `bundle install` instead of `gem install`, which may not work as expected.
+```ruby
+require_relative 'main'
 
-## Help
+password = Password.new(password_length: 24, word_length: 3..7, separator: '-')
+password.to_s
+```
 
-If you need help you might be able to find an answer on our [docs](https://docs.replit.com) page. Feel free to report bugs and give us feedback [here](https://replit.com/support).
+One object holds one password. Call `Password.new` again for another.
+Settings that can't work raise an `ArgumentError`.
+
+## Test
+
+```sh
+ruby test/password_test.rb
+```
